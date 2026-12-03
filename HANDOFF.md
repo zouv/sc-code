@@ -1,7 +1,7 @@
 # 会话接力 · ScCode
 
 ## 当前状态
-- 快照：2026-11-13；分支 main；版本 0.6.0；**无进行中任务**。
+- 快照：2026-12-03；分支 main；版本 0.6.0；**无进行中任务**。
 - v0.6.0：真实扩展宿主兼容（发布版 HTTPS 下 loopback 固定 `ws`、Open VSX 远程 location 修复、native 日志/存储目录预创建与宿主兜底、notebook 数据类型导出）、WebView2 辅助窗口（`on_new_window`）、搜索面板 Searching/结果状态。验证：`npm test` 109/109、`typecheck`、`lint`、`check-docs`、Release 包冒烟（版本 0.6.0 + 搜索结果）通过；VAC 1.15.0 与 Claude Code 2.1.296 已在真实 profile 验证侧边栏/Chat 与辅助窗口。
 - v0.6.0 已打包并上传 GitHub prerelease：https://github.com/zouv/sc-code/releases/tag/v0.6.0（`ScCode_0.6.0_x64-setup.exe` + `ScCode_0.6.0_x64-unpack.zip`）。
 
