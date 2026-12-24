@@ -28,8 +28,8 @@ ScCode 从 VS Code workbench 迁移并独立演进：前端保留熟悉的工作
 原生层用 **Rust + Tauri 2** 替代 Electron，复用系统 WebView2；内置 **Go Agent** 进程负责
 本地模型调用、工具执行、MCP、记忆与会话；**Node 扩展宿主**负责加载 VSIX 扩展。
 
-> **当前版本 0.6.0**（未签名 prerelease）。Windows x64 安装包与免安装 ZIP 已上传
-> [GitHub Releases](https://github.com/zouv/sc-code/releases/tag/v0.6.0)。
+> **当前版本 0.6.1**（未签名 prerelease）。Windows x64 安装包与免安装 ZIP 已发布到
+> [GitHub Releases](https://github.com/zouv/sc-code/releases/tag/v0.6.1)。
 > 源码迁移完整不代表全部行为验收完成，第三方扩展矩阵仍在验收中。
 
 ### 为什么是 ScCode

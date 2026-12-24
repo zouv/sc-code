@@ -587,8 +587,6 @@ export class InstallAction extends ExtensionAction {
 
 		this.extensionsWorkbenchService.open(this.extension, { showPreReleaseVersion: this.options.installPreReleaseVersion });
 
-		alert(localize('installExtensionStart', "Installing extension {0} started. An editor is now open with more details on this extension", this.extension.displayName));
-
 		/* __GDPR__
 			"extensions:action:install" : {
 				"owner": "sandy081",
@@ -603,7 +601,6 @@ export class InstallAction extends ExtensionAction {
 		const extension = await this.install(this.extension);
 
 		if (extension?.local) {
-			alert(localize('installExtensionComplete', "Installing extension {0} is completed.", this.extension.displayName));
 			const runningExtension = await this.getRunningExtension(extension.local);
 			if (runningExtension && !(runningExtension.activationEvents && runningExtension.activationEvents.some(activationEent => activationEent.startsWith('onLanguage')))) {
 				const action = await this.getThemeAction(extension);
@@ -825,7 +822,6 @@ export abstract class InstallInOtherServerAction extends ExtensionAction {
 			return;
 		}
 		this.extensionsWorkbenchService.open(this.extension);
-		alert(localize('installExtensionStart', "Installing extension {0} started. An editor is now open with more details on this extension", this.extension.displayName));
 		return this.extensionsWorkbenchService.installInServer(this.extension, this.server);
 	}
 
@@ -936,11 +932,9 @@ export class UninstallAction extends ExtensionAction {
 		if (!this.extension) {
 			return;
 		}
-		alert(localize('uninstallExtensionStart', "Uninstalling extension {0} started.", this.extension.displayName));
 
 		try {
 			await this.extensionsWorkbenchService.uninstall(this.extension);
-			alert(localize('uninstallExtensionComplete', "Please reload Visual Studio Code to complete the uninstallation of the extension {0}.", this.extension.displayName));
 		} catch (error) {
 			if (!isCancellationError(error)) {
 				this.dialogService.error(getErrorMessage(error));
@@ -1037,9 +1031,7 @@ export class UpdateAction extends ExtensionAction {
 			installOptions.installPreReleaseVersion = true;
 		}
 		try {
-			alert(localize('updateExtensionStart', "Updating extension {0} to version {1} started.", this.extension.displayName, this.extension.latestVersion));
 			await this.extensionsWorkbenchService.install(this.extension, installOptions);
-			alert(localize('updateExtensionComplete', "Updating extension {0} to version {1} completed.", this.extension.displayName, this.extension.latestVersion));
 		} catch (err) {
 			this.instantiationService.createInstance(PromptExtensionInstallFailureAction, this.extension, installOptions, this.extension.latestVersion, InstallOperation.Update, err).run();
 		}
@@ -1102,12 +1094,6 @@ export class ToggleAutoUpdateForExtensionAction extends ExtensionAction {
 
 		const enableAutoUpdate = !this.extensionsWorkbenchService.isAutoUpdateEnabledFor(this.extension);
 		await this.extensionsWorkbenchService.updateAutoUpdateEnablementFor(this.extension, enableAutoUpdate);
-
-		if (enableAutoUpdate) {
-			alert(localize('enableAutoUpdate', "Enabled auto updates for", this.extension.displayName));
-		} else {
-			alert(localize('disableAutoUpdate', "Disabled auto updates for", this.extension.displayName));
-		}
 	}
 }
 
@@ -1128,14 +1114,8 @@ export class ToggleAutoUpdatesForPublisherAction extends ExtensionAction {
 		if (!this.extension) {
 			return;
 		}
-		alert(localize('ignoreExtensionUpdatePublisher', "Ignoring updates published by {0}.", this.extension.publisherDisplayName));
 		const enableAutoUpdate = !this.extensionsWorkbenchService.isAutoUpdateEnabledFor(this.extension.publisher);
 		await this.extensionsWorkbenchService.updateAutoUpdateEnablementFor(this.extension.publisher, enableAutoUpdate);
-		if (enableAutoUpdate) {
-			alert(localize('enableAutoUpdate', "Enabled auto updates for", this.extension.displayName));
-		} else {
-			alert(localize('disableAutoUpdate', "Disabled auto updates for", this.extension.displayName));
-		}
 	}
 }
 

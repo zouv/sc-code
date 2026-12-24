@@ -1,8 +1,22 @@
 # 变更记录 · ScCode
 
-## [未发布]
+## [0.6.1] - 2026-12-24
+
+### 修复
+- 修复直接启动编辑器时总是进入无目录状态：未传入 folder/workspace/文件参数时，启动阶段从应用存储的 `app/recently.opened` 读取最近工作区列表（workspaces 优先），恢复最近一个存在的本地目录或 `.code-workspace`，并同步地址栏参数使后续重载保持同一工作区；缺失的最近路径会跳过并尝试下一个。
+- 修复窗口与工作区生命周期：`New Window` 现在创建独立 Tauri 工作台窗口（`workspace-*`）；`Open Folder/Workspace in New Window` 按 `forceNewWindow` 打开新窗口而非覆盖当前窗口；`Close Folder/Close Workspace` 真正回到显式空工作区（`?empty=1`，且不会被“恢复上次工作区”重新打开）；`Open Workspace from File` 可选择 `.code-workspace` 文件。
+- 修复扩展更新/卸载后无重启提示与 `extensions.autoRestart` 失效：Tauri 下仅对已加载的用户扩展在磁盘版本变化或运行中卸载时给出 `Restart Required` / `Restart Extensions` 操作，点击后会重启真实扩展宿主并加载新版本，不再误报内置扩展。
+- 移除扩展安装/卸载/更新/自动更新操作中的阻塞式 `alert()` 弹窗与过时的 “Visual Studio Code” 提示文案。
+- 修复标题栏与设置面板 Docs 链接指向旧仓库、社区链接失效：改为当前项目 README 与 GitHub Issues 入口。
+- 修复真实扩展宿主启动反复报 `@vscode/spdlog` 缺失：原生 spdlog 不可用时回退到本地文件 logger，扩展日志继续落盘且不再输出启动错误。
+- 修复多窗口状态互相覆盖与次要窗口不恢复：每个窗口按自己的 label 保存/恢复几何与最大化状态，主窗口键保持兼容（`sc-code.windowState`，次要窗口为 `sc-code.windowState.<label>`）。
+- 修复扩展卸载后重启又被恢复（表现为“插件没法卸载”）：真实 Node 扩展宿主模式下卸载只移除 profile 记录，未调用 Tauri `uninstall_extension` 删除磁盘目录，下次启动磁盘扩展登记会把扩展重新加回来；现在 legacy 与真实宿主都监听卸载事件并原生删除目录，且原生卸载按 manifest id 忽略大小写兜底匹配残留目录。
+- 修复扩展详情页不显示 README、缺少 CHANGELOG 面板或内容空白：VSIX / 磁盘登记安装的扩展记录没有画廊提供的 `readmeUri`/`changelogUri`，现在扫描本地扩展时从安装目录定位 `README`/`CHANGELOG` 文件；画廊资产为空或拉取失败时回退读取本地文档，避免详情与更新日志面板空白。
+- 修复标题栏拖动、空白处双击最大化/还原与窗口按钮异常：① `TITLEBAR_NO_DRAG_SELECTOR` 误含 `.split-view-view` 等布局祖先，导致整个标题栏被判定为不可拖动；现在只在标题栏内部判定交互控件（项目名、分支、菜单项、设置胶囊、搜索条等），并按 Tauri 内置逻辑在第一次 `mousedown` 启动拖动、第二次 `mousedown`（`detail === 2`）切换最大化/还原，不再依赖可能被原生拖拽吞掉的 `dblclick`。② 最大化/还原按钮改为按本地状态显式调用 `maximize`/`unmaximize`，图标先立即反馈、再按 50ms 合并 resize 事件并用序列号防止乱序覆盖；capabilities 补齐 `auxiliary-*` 窗口以及 `maximize`/`unmaximize` 权限，避免辅助窗口标题栏操作被 ACL 拒绝。
+- 修复扩展不会自动更新（如已安装的 Claude Code 长期停留在旧版本）：① 默认开启 `extensions.autoUpdate` 与 `extensions.autoCheckUpdates`；② Tauri 下扩展管理查询画廊改用真实平台（如 `win32-x64`）而不是 `WEB`，避免平台限定扩展被过滤；③ 画廊安装/更新改为通过原生流式下载 VSIX 到本地扩展目录并替换旧目录（带 marketplace allowlist、512 MiB 上限与 15 分钟超时），不再只写入远程画廊 URL；④ 磁盘/VSIX 安装的扩展统一识别为 `vsix` 以参与画廊匹配和自动更新，legacy 宿主复用已下载目录不再重复下载。
 
 ### 变更
+- 产品版本升至 0.6.1（`package.json`、`package-lock.json`、`tauri.conf.json`/WiX、`src-tauri/Cargo.toml`、`Cargo.lock`、About 回退值同步）。
 - 文档：按 GitHub 开源仓库规范重写 `README.md`，校准 0.6.0 版本状态、特性清单、构建/验证命令、安全边界与文档索引。
 
 ## [0.6.0] - 2026-11-13

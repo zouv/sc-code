@@ -44,6 +44,7 @@ function navigateToWorkspace(uri: string, type: 'folder' | 'workspace') {
 	const url = new URL(window.location.href);
 	const parameter = type === 'folder' ? 'folder' : 'workspace';
 	const staleParameter = type === 'folder' ? 'workspace' : 'folder';
+	url.searchParams.delete('empty');
 	url.searchParams.set(parameter, uri);
 	url.searchParams.delete(staleParameter);
 	window.location.href = url.toString();
@@ -51,6 +52,33 @@ function navigateToWorkspace(uri: string, type: 'folder' | 'workspace') {
 
 function navigateToFolder(folderUri: string) {
 	navigateToWorkspace(folderUri, 'folder');
+}
+
+// ScCode: 关闭文件夹/工作区时进入显式空工作区，避免启动恢复逻辑再次打开上次目录
+function navigateToEmptyWorkspace() {
+	const url = new URL(window.location.href);
+	url.search = '?empty=1';
+	window.location.href = url.toString();
+}
+
+// Builds the relative app URL for a new Tauri workbench window.
+function buildWorkbenchAppUrl(workspace: any, options?: { payload?: object }): string {
+	const params = new URLSearchParams();
+	if (workspace && 'folderUri' in workspace) {
+		params.set('folder', workspace.folderUri.toString());
+	} else if (workspace && 'workspaceUri' in workspace) {
+		params.set('workspace', workspace.workspaceUri.toString());
+	} else {
+		const payload = Array.isArray(options?.payload) ? options!.payload as [string, string][] : undefined;
+		const openFile = payload?.find(([key]) => key === 'openFile')?.[1];
+		if (openFile) {
+			params.set('file', openFile);
+		} else {
+			params.set('empty', '1');
+		}
+	}
+	const query = params.toString();
+	return query ? `index.html?${query}` : 'index.html';
 }
 
 async function boot() {
@@ -91,14 +119,73 @@ async function boot() {
 	const fileParam = urlParams.get('file');
 	const lineParam = Number.parseInt(urlParams.get('line') ?? '', 10);
 	const columnParam = Number.parseInt(urlParams.get('column') ?? '', 10);
-	const activeWorkspaceParam = workspaceParam || folderParam;
+	let activeWorkspaceParam = workspaceParam || folderParam;
+	let activeWorkspaceKind: 'folder' | 'workspace' = workspaceParam ? 'workspace' : 'folder';
+
+	const restoreLastOpenedWorkspace = async (): Promise<{ kind: 'folder' | 'workspace'; uri: string } | undefined> => {
+		try {
+			const { invoke } = await import('@tauri-apps/api/core');
+			const raw = await invoke<string | null>('storage_get', { key: 'app/recently.opened' });
+			if (!raw) {
+				return undefined;
+			}
+			const parsed: unknown = JSON.parse(raw);
+			const entries = (parsed as { entries?: unknown })?.entries;
+			if (!Array.isArray(entries)) {
+				return undefined;
+			}
+			for (const entry of entries) {
+				if (!entry || typeof entry !== 'object') {
+					continue;
+				}
+				const record = entry as { folderUri?: unknown; workspace?: { configPath?: unknown } };
+				let kind: 'folder' | 'workspace';
+				let uri: string;
+				if (typeof record.folderUri === 'string') {
+					kind = 'folder';
+					uri = record.folderUri;
+				} else if (record.workspace && typeof record.workspace === 'object' && typeof record.workspace.configPath === 'string') {
+					kind = 'workspace';
+					uri = record.workspace.configPath;
+				} else {
+					continue;
+				}
+				const parsedUri = URI.parse(uri);
+				if (parsedUri.scheme !== 'file') {
+					continue;
+				}
+				try {
+					if (await invoke<boolean>('exists', { path: parsedUri.fsPath })) {
+						return { kind, uri };
+					}
+				} catch {
+					// Missing/unreadable recent entry; try the next one.
+				}
+			}
+		} catch (error) {
+			console.warn('[ScCode] Failed to restore last opened workspace:', error);
+		}
+		return undefined;
+	};
+
+	// ScCode: 直接启动（未指定 folder/workspace/文件/空工作区标记）时恢复上次打开的目录或工作区
+	if (!activeWorkspaceParam && !fileParam && urlParams.get('empty') !== '1' && (globalThis as any).__SC_CODE_TAURI__) {
+		const restored = await restoreLastOpenedWorkspace();
+		if (restored) {
+			activeWorkspaceParam = restored.uri;
+			activeWorkspaceKind = restored.kind;
+			const url = new URL(window.location.href);
+			url.searchParams.set(restored.kind, restored.uri);
+			window.history.replaceState(null, '', url.toString());
+		}
+	}
 
 	let workspace: any = undefined;
 	let fileToOpen: any = undefined;
 	if (activeWorkspaceParam) {
 		const parsed = URI.parse(activeWorkspaceParam);
 		if (parsed.scheme === 'file' || parsed.scheme === 'vscode-remote' || parsed.scheme === 'vscode-vfs') {
-			workspace = workspaceParam ? { workspaceUri: parsed } : { folderUri: parsed };
+			workspace = activeWorkspaceKind === 'workspace' ? { workspaceUri: parsed } : { folderUri: parsed };
 		}
 	} else if (fileParam) {
 		const parsed = URI.parse(fileParam);
@@ -138,7 +225,7 @@ async function boot() {
 	//（webExtensionsScannerService → validateExtensionManifest），改成其它版本会让
 	// VAC(^1.85.0)/Claude Code(^1.94.0) 被判 DisabledByInvalidExtension，扩展视图全部失效。
 	// 真正的 ScCode 版本号放到全局 __SC_CODE_VERSION__，由 About 对话框读取。
-	let scCodeVersion = '0.6.0';
+	let scCodeVersion = '0.6.1';
 	if ((globalThis as any).__SC_CODE_TAURI__) {
 		try {
 			const { getVersion } = await import('@tauri-apps/api/app');
@@ -176,8 +263,30 @@ async function boot() {
 		// The workspace provider tells VSCode what folder/workspace to open
 		workspaceProvider: {
 			workspace,
-			open: async (_workspace: any, _options: any) => {
-				// ScCode: provider 可重载打开 .code-workspace
+			open: async (_workspace: any, _options?: { reuse?: boolean; payload?: object }) => {
+				const reuse = _options?.reuse;
+				const wantsNewWindow = _workspace ? reuse === false : reuse !== true;
+				if ((globalThis as any).__SC_CODE_TAURI__ === true) {
+					if (wantsNewWindow) {
+						try {
+							const { invoke } = await import('@tauri-apps/api/core');
+							await invoke('open_workbench_window', { url: buildWorkbenchAppUrl(_workspace, _options) });
+							return true;
+						} catch (error) {
+							console.error('[ScCode] Failed to open a new workbench window:', error);
+							return false;
+						}
+					}
+					// ScCode: provider 可重载打开 .code-workspace / 关闭到显式空工作区
+					if (_workspace && 'folderUri' in _workspace) {
+						navigateToWorkspace(_workspace.folderUri.toString(), 'folder');
+					} else if (_workspace && 'workspaceUri' in _workspace) {
+						navigateToWorkspace(_workspace.workspaceUri.toString(), 'workspace');
+					} else {
+						navigateToEmptyWorkspace();
+					}
+					return true;
+				}
 				if (_workspace && 'folderUri' in _workspace) {
 					navigateToWorkspace(_workspace.folderUri.toString(), 'folder');
 				} else if (_workspace && 'workspaceUri' in _workspace) {
@@ -223,8 +332,8 @@ async function boot() {
 			'telemetry.telemetryLevel': 'off',
 			'update.mode': 'none',
 			'update.showReleaseNotes': false,
-			'extensions.autoUpdate': false,
-			'extensions.autoCheckUpdates': false,
+			'extensions.autoUpdate': true,
+			'extensions.autoCheckUpdates': true,
 			'extensions.autoRestart': true,
 			'workbench.settings.enableNaturalLanguageSearch': false,
 			'chat.editor.enabled': false,
@@ -342,21 +451,22 @@ function setupTauriExternalOpener() {
 }
 
 function setupWindowStateSave() {
-	import('@tauri-apps/api/core')
-		.then(({ invoke }) => {
+	Promise.all([import('@tauri-apps/api/core'), import('@tauri-apps/api/window')])
+		.then(([{ invoke }, { getCurrentWindow }]) => {
+			const label = getCurrentWindow().label;
 			let saveTimer: ReturnType<typeof setTimeout> | null = null;
 			const debouncedSave = () => {
 				if (saveTimer) {
 					clearTimeout(saveTimer);
 				}
 				saveTimer = setTimeout(() => {
-					invoke('save_window_state', { label: 'main' }).catch(() => {});
+					invoke('save_window_state', { label }).catch(() => {});
 				}, 500);
 			};
 
 			window.addEventListener('resize', debouncedSave);
 			window.addEventListener('beforeunload', () => {
-				invoke('save_window_state', { label: 'main' }).catch(() => {});
+				invoke('save_window_state', { label }).catch(() => {});
 			});
 		})
 		.catch(() => {});
@@ -365,30 +475,50 @@ function setupWindowStateSave() {
 const TITLEBAR_NO_DRAG_SELECTOR =
 	'a, button, input, select, textarea, [contenteditable="true"], [draggable="true"], ' +
 	'.action-item, .command-center, .window-controls-container, .window-icon, ' +
-	'.menubar, .monaco-menu, .monaco-action-bar, .window-title, .action-toolbar-container, ' +
-	'.center-adjacent-toolbar-container, .tabs-container, .tab, .monaco-list, .pane-header, ' +
-	'.composite.title, .split-view-view, .editor-group-container';
+	'.menubar-menu-button, .menubar-menu-items-holder, .monaco-menu, .monaco-action-bar, ' +
+	'.window-title, .action-toolbar-container, .center-adjacent-toolbar-container, ' +
+	'.sc-code-project-name, .sc-code-branch-container, .sc-code-profile-button, .sc-code-center-bar';
 
 function setupNativeWindowDragging() {
-	let appWindow: { startDragging(): Promise<void> } | null = null;
+	let appWindow: { startDragging(): Promise<void>; toggleMaximize(): Promise<void> } | null = null;
 	import('@tauri-apps/api/window')
 		.then(mod => {
 			appWindow = mod.getCurrentWindow();
 		})
 		.catch(() => {});
 
+	const isTitlebarDragTarget = (target: EventTarget | null): boolean => {
+		if (!(target instanceof Element)) {
+			return false;
+		}
+		const titlebar = target.closest('.part.titlebar');
+		if (!titlebar) {
+			return false;
+		}
+		// Only interactive elements inside the titlebar block dragging. Checking the
+		// whole ancestor chain would match layout ancestors such as `.split-view-view`,
+		// which wrap the titlebar itself and would disable dragging completely.
+		const excluded = target.closest(TITLEBAR_NO_DRAG_SELECTOR);
+		return !excluded || !titlebar.contains(excluded);
+	};
+
+	// Tauri's drag region script uses the same approach: start native dragging on the
+	// first mousedown, and on the second mousedown (`detail === 2`) toggle maximize.
+	// Waiting for `dblclick` does not work reliably once native dragging has started.
 	document.addEventListener('mousedown', (e: MouseEvent) => {
 		if (e.button !== 0 || e.defaultPrevented || !appWindow) {
 			return;
 		}
-		const target = e.target as HTMLElement | null;
-		if (!target?.closest('.part.titlebar')) {
+		if (!isTitlebarDragTarget(e.target)) {
 			return;
 		}
-		if (target.closest(TITLEBAR_NO_DRAG_SELECTOR)) {
-			return;
+		e.preventDefault();
+		if (e.detail === 2) {
+			e.stopPropagation();
+			appWindow.toggleMaximize().catch(() => {});
+		} else if (e.detail === 1) {
+			appWindow.startDragging().catch(() => {});
 		}
-		appWindow.startDragging().catch(() => {});
 	});
 }
 

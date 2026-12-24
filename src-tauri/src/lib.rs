@@ -586,6 +586,7 @@ pub fn run() {
             commands::fs_trash,
             commands::fs_trash_supported,
             commands::create_window,
+            commands::open_workbench_window,
             commands::close_window,
             commands::set_window_title,
             commands::get_monitors,

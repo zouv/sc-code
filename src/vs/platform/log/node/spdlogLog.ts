@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type * as spdlog from '@vscode/spdlog';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { ByteSize } from '../../files/common/files.js';
 import { AbstractMessageLogger, ILogger, LogLevel } from '../common/log.js';
 
@@ -17,8 +19,84 @@ enum SpdLogLevel {
 	Off
 }
 
+function toSpdLogLevel(level: LogLevel): SpdLogLevel {
+	switch (level) {
+		case LogLevel.Trace: return SpdLogLevel.Trace;
+		case LogLevel.Debug: return SpdLogLevel.Debug;
+		case LogLevel.Info: return SpdLogLevel.Info;
+		case LogLevel.Warning: return SpdLogLevel.Warning;
+		case LogLevel.Error: return SpdLogLevel.Error;
+		case LogLevel.Off: return SpdLogLevel.Off;
+		default: return SpdLogLevel.Info;
+	}
+}
+
+// ScCode: `@vscode/spdlog` is a native module not shipped with the extension
+// host bundle. Fall back to a small synchronous file logger so extension logs
+// still land on disk without a noisy ERR_MODULE_NOT_FOUND on every startup.
+function createFallbackLogger(_name: string, logfilePath: string, donotUseFormatters: boolean): spdlog.Logger {
+	let level = SpdLogLevel.Trace;
+	let pattern = '%Y-%m-%d %H:%M:%S.%e [%l] %v';
+	let dropped = false;
+	try {
+		fs.mkdirSync(path.dirname(logfilePath), { recursive: true });
+	} catch {
+		// Directory creation failures surface on write below.
+	}
+	const label = (value: SpdLogLevel): string => {
+		switch (value) {
+			case SpdLogLevel.Trace: return 'trace';
+			case SpdLogLevel.Debug: return 'debug';
+			case SpdLogLevel.Info: return 'info';
+			case SpdLogLevel.Warning: return 'warn';
+			case SpdLogLevel.Error: return 'error';
+			case SpdLogLevel.Critical: return 'critical';
+			default: return 'off';
+		}
+	};
+	const format = (value: SpdLogLevel, message: string): string => {
+		if (donotUseFormatters) {
+			return message;
+		}
+		const now = new Date();
+		const pad = (n: number, width = 2) => String(n).padStart(width, '0');
+		return pattern
+			.replace('%Y', String(now.getFullYear()))
+			.replace('%m', pad(now.getMonth() + 1))
+			.replace('%d', pad(now.getDate()))
+			.replace('%H', pad(now.getHours()))
+			.replace('%M', pad(now.getMinutes()))
+			.replace('%S', pad(now.getSeconds()))
+			.replace('%e', pad(now.getMilliseconds(), 3))
+			.replace('%l', label(value))
+			.replace('%v', message);
+	};
+	const write = (value: SpdLogLevel, message: string): void => {
+		if (dropped || level === SpdLogLevel.Off || value < level) {
+			return;
+		}
+		try {
+			fs.appendFileSync(logfilePath, `${format(value, message)}\n`, 'utf8');
+		} catch {
+			// Logging must never crash the extension host.
+		}
+	};
+	return {
+		trace: (message: string) => write(SpdLogLevel.Trace, message),
+		debug: (message: string) => write(SpdLogLevel.Debug, message),
+		info: (message: string) => write(SpdLogLevel.Info, message),
+		warn: (message: string) => write(SpdLogLevel.Warning, message),
+		error: (message: string) => write(SpdLogLevel.Error, message),
+		critical: (message: string) => write(SpdLogLevel.Critical, message),
+		setLevel: (value: number) => { level = value as SpdLogLevel; },
+		setPattern: (value: string) => { pattern = value; },
+		clearFormatters: () => { /* fallback uses the simple formatter */ },
+		flush: () => { /* writes are synchronous */ },
+		drop: () => { dropped = true; },
+	} as unknown as spdlog.Logger;
+}
+
 async function createSpdLogLogger(name: string, logfilePath: string, filesize: number, filecount: number, donotUseFormatters: boolean): Promise<spdlog.Logger | null> {
-	// Do not crash if spdlog cannot be loaded
 	try {
 		const _spdlog = await import('@vscode/spdlog');
 		_spdlog.setFlushOn(SpdLogLevel.Trace);
@@ -29,10 +107,9 @@ async function createSpdLogLogger(name: string, logfilePath: string, filesize: n
 			logger.setPattern('%Y-%m-%d %H:%M:%S.%e [%l] %v');
 		}
 		return logger;
-	} catch (e) {
-		console.error(e);
+	} catch {
+		return createFallbackLogger(name, logfilePath, donotUseFormatters);
 	}
-	return null;
 }
 
 interface ILog {

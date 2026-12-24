@@ -30,7 +30,19 @@ pub fn install_from_vsix(vsix_path: &Path, target_dir: &Path) -> Result<Extensio
 
     let manifest: ExtensionManifest =
         serde_json::from_str(&manifest_json).context("invalid package.json in .vsix")?;
-    let ext_dir = target_dir.join(manifest.canonical_id());
+    if manifest.name.is_empty() || manifest.version.is_empty() {
+        anyhow::bail!("extension manifest is missing name or version");
+    }
+    let ext_id = manifest.canonical_id();
+    let ext_dir = target_dir.join(&ext_id);
+    if ext_dir.exists() {
+        std::fs::remove_dir_all(&ext_dir).with_context(|| {
+            format!(
+                "failed to remove existing extension dir: {}",
+                ext_dir.display()
+            )
+        })?;
+    }
     std::fs::create_dir_all(&ext_dir)?;
 
     for i in 0..archive.len() {

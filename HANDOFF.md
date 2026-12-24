@@ -1,7 +1,9 @@
 # 会话接力 · ScCode
 
 ## 当前状态
-- 快照：2026-12-03；分支 main；版本 0.6.0；**无进行中任务**。
+- 快照：2026-12-24；分支 main；版本 0.6.1；**无进行中任务**。
+- v0.6.1：修复扩展卸载未删除磁盘目录、扩展详情 README/CHANGELOG 空白、扩展自动更新不触发/更新回旧版（默认开启自动检查与自动更新、Tauri 改用真实平台查询画廊、原生流式下载 VSIX 到本地目录、磁盘/VSIX 扩展参与更新匹配、旧版自动更新的扩展可在重启后加载新版本）、标题栏拖动/双击最大化与窗口按钮状态同步、直接启动恢复上次目录/工作区、窗口/工作区生命周期（New Window / Open Folder in New Window / Close Folder / 打开 .code-workspace / 次要窗口状态）、扩展运行时 Restart Required 提示、移除阻塞式 alert、Docs/Issue 链接与 spdlog 本地文件日志回退。验证：`npm test` 134/134、`typecheck`、`lint`、`cargo check`、`check-docs`、隔离 profile 真实 WebView2 验证（标题栏交互、自动更新 0.0.1→0.1.10 且重启不回滚、目录/工作区恢复、New Window/Close Folder、Restart Extensions、次要窗口状态键、spdlog 无启动错误）通过；0.6.1 Release 包解压后隔离 profile `smoke:desktop` 10/10 通过。
+- v0.6.1 已打包并发布 GitHub prerelease：https://github.com/zouv/sc-code/releases/tag/v0.6.1（`ScCode_0.6.1_x64-setup.exe` + `ScCode_0.6.1_x64-unpack.zip`；本地另保留 `dist/dev/ScCode_0.6.1_x64-unpack-debug.zip` 与 `dist/release/unpack/`）。
 - v0.6.0：真实扩展宿主兼容（发布版 HTTPS 下 loopback 固定 `ws`、Open VSX 远程 location 修复、native 日志/存储目录预创建与宿主兜底、notebook 数据类型导出）、WebView2 辅助窗口（`on_new_window`）、搜索面板 Searching/结果状态。验证：`npm test` 109/109、`typecheck`、`lint`、`check-docs`、Release 包冒烟（版本 0.6.0 + 搜索结果）通过；VAC 1.15.0 与 Claude Code 2.1.296 已在真实 profile 验证侧边栏/Chat 与辅助窗口。
 - v0.6.0 已打包并上传 GitHub prerelease：https://github.com/zouv/sc-code/releases/tag/v0.6.0（`ScCode_0.6.0_x64-setup.exe` + `ScCode_0.6.0_x64-unpack.zip`）。
 

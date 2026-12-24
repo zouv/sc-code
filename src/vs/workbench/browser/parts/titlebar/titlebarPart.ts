@@ -585,31 +585,8 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 		this.dragRegion = prepend(this.rootContainer, $('div.titlebar-drag-region'));
 		if ((globalThis as any).__SC_CODE_TAURI__) {
 			this.dragRegion.style.setProperty('-webkit-app-region', 'no-drag');
-			// this.dragRegion.style.pointerEvents = 'none';
-
-			this._register(
-				addDisposableListener(this.rootContainer, EventType.MOUSE_DOWN, e => {
-					const target = e.target as HTMLElement;
-					if (target === this.dragRegion || target === this.rootContainer) {
-						e.preventDefault();
-						import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
-							getCurrentWindow().startDragging();
-						});
-					}
-				})
-			);
-
-			this._register(
-				addDisposableListener(this.rootContainer, EventType.DBLCLICK, e => {
-					const target = e.target as HTMLElement;
-					if (target === this.dragRegion || target === this.rootContainer) {
-						e.preventDefault();
-						import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
-							getCurrentWindow().toggleMaximize();
-						});
-					}
-				})
-			);
+			// ScCode: native 拖动与双击最大化统一由 main.ts / setupNativeWindowDragging 处理，
+			// 避免重复监听与 on mousedown startDragging 吞掉 dblclick。
 		}
 
 		// Menubar: install a custom menu bar depending on configuration
@@ -819,9 +796,9 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 
 				// Group 3: Help / Info
 				actions.push(toAction({ id: 'sc-code.manage.updates', label: 'Check for Updates...', run: () => this.updateService.checkForUpdates(true) }));
-				// docs.sc-code.dev does not resolve; the README is the actual docs entry point until a docs site exists.
-				actions.push(toAction({ id: 'sc-code.manage.docs', label: 'Docs', run: () => this.commandService.executeCommand('vscode.open', URI.parse('https://github.com/Sidenai/sc-code#readme')) }));
-				actions.push(toAction({ id: 'sc-code.manage.community', label: 'Join the Community', run: () => this.commandService.executeCommand('vscode.open', URI.parse('https://discord.gg/8CUCnEAC4J')) }));
+				// The README is the actual docs entry point until a docs site exists.
+				actions.push(toAction({ id: 'sc-code.manage.docs', label: 'Docs', run: () => this.commandService.executeCommand('vscode.open', URI.parse('https://github.com/zouv/sc-code#readme')) }));
+				actions.push(toAction({ id: 'sc-code.manage.issues', label: 'Report Issue', run: () => this.commandService.executeCommand('vscode.open', URI.parse('https://github.com/zouv/sc-code/issues/new')) }));
 
 				this.contextMenuService.showContextMenu({
 					getAnchor: () => profileButton,
@@ -914,25 +891,64 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 					import('@tauri-apps/api/window')
 						.then(({ getCurrentWindow }) => {
 							const win = getCurrentWindow();
+							let isMaximized = false;
+							let syncTimer: ReturnType<typeof setTimeout> | undefined;
+							let syncSeq = 0;
 
-							this._register(addDisposableListener(minBtn, EventType.CLICK, () => win.minimize()));
-							this._register(addDisposableListener(maxBtn, EventType.CLICK, () => win.toggleMaximize()));
-							this._register(addDisposableListener(closeBtn, EventType.CLICK, () => win.close()));
+							const applyMaximized = (value: boolean) => {
+								isMaximized = value;
+								maxIcon.classList.toggle('codicon-chrome-restore', value);
+								maxIcon.classList.toggle('codicon-chrome-maximize', !value);
+							};
 
 							const updateMaxIcon = async () => {
-								const maximized = await win.isMaximized();
-								if (maximized) {
-									maxIcon.classList.remove('codicon-chrome-maximize');
-									maxIcon.classList.add('codicon-chrome-restore');
-								} else {
-									maxIcon.classList.remove('codicon-chrome-restore');
-									maxIcon.classList.add('codicon-chrome-maximize');
+								const seq = ++syncSeq;
+								try {
+									const maximized = await win.isMaximized();
+									if (seq === syncSeq) {
+										applyMaximized(maximized);
+									}
+								} catch {
+									// Window may be closing; keep the last known state.
 								}
 							};
 
-							updateMaxIcon();
+							// Coalesce resize bursts (maximize/restore animations and edge drags)
+							// into one state query to avoid IPC floods and stale icon updates.
+							const scheduleUpdateMaxIcon = (delay = 50) => {
+								if (syncTimer !== undefined) {
+									clearTimeout(syncTimer);
+								}
+								syncTimer = setTimeout(() => {
+									syncTimer = undefined;
+									void updateMaxIcon();
+								}, delay);
+							};
+
+							this._register({
+								dispose: () => {
+									if (syncTimer !== undefined) {
+										clearTimeout(syncTimer);
+										syncTimer = undefined;
+									}
+								}
+							});
+
+							this._register(addDisposableListener(minBtn, EventType.CLICK, () => win.minimize()));
+							this._register(addDisposableListener(maxBtn, EventType.CLICK, () => {
+								const next = !isMaximized;
+								// Flip immediately for responsiveness, then drive the native
+								// window explicitly instead of relying on transient toggle state.
+								applyMaximized(next);
+								(next ? win.maximize() : win.unmaximize())
+									.then(() => scheduleUpdateMaxIcon())
+									.catch(() => scheduleUpdateMaxIcon(0));
+							}));
+							this._register(addDisposableListener(closeBtn, EventType.CLICK, () => win.close()));
+
+							void updateMaxIcon();
 							win
-								.onResized(() => updateMaxIcon())
+								.onResized(() => scheduleUpdateMaxIcon())
 								.then(unlisten => {
 									this._register({ dispose: () => unlisten() });
 								});

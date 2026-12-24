@@ -168,11 +168,55 @@ fn is_host_allowed(url: &reqwest::Url) -> bool {
     false
 }
 
+/// Validates an extension-download URL against the marketplace allowlist.
+pub(crate) fn validate_allowed_url(url: &str) -> Result<reqwest::Url, String> {
+    let parsed = validate_url(url)?;
+    if !is_host_allowed(&parsed) {
+        return Err(format!(
+            "proxy requests to '{}' are not allowed",
+            parsed.host_str().unwrap_or("unknown")
+        ));
+    }
+    Ok(parsed)
+}
+
 /// Process-wide shared HTTP client. One client = one connection pool
 /// shared across all proxy requests. This eliminates the per-request
 /// TCP + TLS handshake overhead that was causing 8-10 s cold requests.
 static PROXY_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static FETCH_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static DOWNLOAD_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn build_client(allowlist: bool, timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        // A system/environment proxy could resolve the destination again and
+        // bypass PublicDns. These renderer fetch APIs intentionally go direct;
+        // Agent/provider transports keep their separate proxy configuration.
+        .no_proxy()
+        .dns_resolver(Arc::new(PublicDns::new()))
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(5))
+        .tcp_keepalive(Some(Duration::from_mins(1)))
+        .pool_idle_timeout(Some(Duration::from_secs(90)))
+        .pool_max_idle_per_host(8)
+        .http2_keep_alive_interval(Some(Duration::from_secs(30)))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
+        .http2_adaptive_window(true)
+        .gzip(true)
+        .brotli(true)
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            match validate_redirect(attempt.url(), allowlist) {
+                Ok(()) => attempt.follow(),
+                Err(error) => attempt.error(error),
+            }
+        }))
+        .build()
+        .expect("static HTTP client configuration")
+}
 
 fn get_client(allowlist: bool) -> &'static reqwest::Client {
     let cache = if allowlist {
@@ -180,36 +224,12 @@ fn get_client(allowlist: bool) -> &'static reqwest::Client {
     } else {
         &FETCH_CLIENT
     };
-    cache.get_or_init(|| {
-        reqwest::Client::builder()
-            // A system/environment proxy could resolve the destination again and
-            // bypass PublicDns. These renderer fetch APIs intentionally go direct;
-            // Agent/provider transports keep their separate proxy configuration.
-            .no_proxy()
-            .dns_resolver(Arc::new(PublicDns::new()))
-            .timeout(REQUEST_TIMEOUT)
-            .connect_timeout(Duration::from_secs(5))
-            .tcp_keepalive(Some(Duration::from_mins(1)))
-            .pool_idle_timeout(Some(Duration::from_secs(90)))
-            .pool_max_idle_per_host(8)
-            .http2_keep_alive_interval(Some(Duration::from_secs(30)))
-            .http2_keep_alive_timeout(Duration::from_secs(10))
-            .http2_keep_alive_while_idle(true)
-            .http2_adaptive_window(true)
-            .gzip(true)
-            .brotli(true)
-            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                if attempt.previous().len() >= 5 {
-                    return attempt.error("too many redirects");
-                }
-                match validate_redirect(attempt.url(), allowlist) {
-                    Ok(()) => attempt.follow(),
-                    Err(error) => attempt.error(error),
-                }
-            }))
-            .build()
-            .expect("static HTTP client configuration")
-    })
+    cache.get_or_init(|| build_client(allowlist, REQUEST_TIMEOUT))
+}
+
+/// Client for large extension VSIX downloads: same allowlist/DNS checks, longer timeout.
+pub(crate) fn gallery_download_client() -> &'static reqwest::Client {
+    DOWNLOAD_CLIENT.get_or_init(|| build_client(true, Duration::from_secs(15 * 60)))
 }
 
 fn validate_redirect(url: &reqwest::Url, allowlist: bool) -> Result<(), String> {

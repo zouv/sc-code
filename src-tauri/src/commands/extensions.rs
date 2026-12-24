@@ -6,13 +6,15 @@ use sc_code_extensions::installer::{
 use sc_code_extensions::manifest::sanitize_ext_id;
 use sc_code_extensions::marketplace::MarketplaceClient;
 use sc_code_extensions::paths::user_extensions_dir;
-use sc_code_extensions::vsix::{install_package, unpack_vsix, validate_vsix};
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use tauri::AppHandle;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
+
+const MAX_VSIX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Shared marketplace client — one HTTP connection pool per process,
 /// so searches don't re-do TCP+TLS handshakes on every keystroke.
@@ -80,50 +82,109 @@ pub async fn install_extension(vsix_path: String) -> Result<InstalledExtension, 
 #[tauri::command]
 pub async fn install_extension_from_url(url: String) -> Result<InstalledExtension, String> {
     log::info!("downloading extension from {url}");
-    let resp = reqwest::get(&url)
+    let parsed = crate::commands::proxy::validate_allowed_url(&url)?;
+    let response = crate::commands::proxy::gallery_download_client()
+        .get(parsed)
+        .send()
         .await
         .map_err(|e| format!("download: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("download failed: HTTP {}", resp.status()));
+    if !response.status().is_success() {
+        return Err(format!("download failed: HTTP {}", response.status()));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("read body: {e}"))?;
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_VSIX_DOWNLOAD_BYTES)
+    {
+        return Err("download failed: VSIX is too large".to_string());
+    }
 
     let tmp_path = std::env::temp_dir().join(format!("sc-code-{}.vsix", uuid::Uuid::new_v4()));
-    fs::write(&tmp_path, &bytes).map_err(|e| format!("write tempfile: {e}"))?;
-
-    let result = (|| -> Result<InstalledExtension, String> {
-        let pkg = unpack_vsix(&tmp_path).map_err(|e| format!("unpack vsix: {e:#}"))?;
-        let validation = validate_vsix(&pkg);
-        if !validation.valid {
-            return Err(format!(
-                "vsix validation failed: {}",
-                validation.errors.join("; ")
-            ));
+    let write_result = async {
+        let mut file = tokio::fs::File::create(&tmp_path)
+            .await
+            .map_err(|e| format!("write tempfile: {e}"))?;
+        let mut response = response;
+        let mut total = 0u64;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| format!("read body: {e}"))?
+        {
+            total += chunk.len() as u64;
+            if total > MAX_VSIX_DOWNLOAD_BYTES {
+                return Err("download failed: VSIX is too large".to_string());
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| format!("write tempfile: {e}"))?;
         }
-        let target_dir = user_extensions_dir();
-        let installed =
-            install_package(&pkg, &target_dir).map_err(|e| format!("install: {e:#}"))?;
-        log::info!(
-            "installed extension {} to {}",
-            installed.manifest.canonical_id(),
-            installed.install_dir.display()
-        );
-        Ok(to_installed(&installed.manifest, &installed.install_dir))
-    })();
+        file.flush()
+            .await
+            .map_err(|e| format!("write tempfile: {e}"))?;
+        Ok(())
+    }
+    .await;
+
+    let result = match write_result {
+        Ok(()) => {
+            let target_dir = user_extensions_dir();
+            let install = crate_install_from_vsix(&tmp_path, &target_dir)
+                .map_err(|e| format!("install: {e:#}"));
+            match install {
+                Ok(manifest) => {
+                    let safe_id = sanitize_ext_id(&manifest.canonical_id())
+                        .map_err(|e| format!("{e:#}"))?;
+                    let ext_dir = target_dir.join(&safe_id);
+                    log::info!(
+                        "installed extension {} to {}",
+                        manifest.canonical_id(),
+                        ext_dir.display()
+                    );
+                    Ok(to_installed(&manifest, &ext_dir))
+                }
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    };
 
     let _ = fs::remove_file(&tmp_path);
     result
 }
 
 #[tauri::command]
-pub async fn uninstall_extension(extension_id: String) -> Result<(), String> {
+pub async fn uninstall_extension(app: AppHandle, extension_id: String) -> Result<(), String> {
     let safe_id = sanitize_ext_id(&extension_id).map_err(|e| format!("{e:#}"))?;
     let target_dir = user_extensions_dir();
     let ext_dir = target_dir.join(&safe_id);
-    if !ext_dir.exists() {
+    let mut removed = false;
+    if ext_dir.exists() {
+        crate_uninstall(&safe_id, &target_dir).map_err(|e| format!("remove: {e:#}"))?;
+        removed = true;
+    }
+
+    // 兜底：安装目录名来自 manifest 的 canonical id，可能与 UI 的小写 id 或
+    // 无 publisher 的旧目录名不一致，也可能残留同名多目录。按 manifest id
+    // 忽略大小写再扫一遍，避免卸载记录已删但磁盘目录还在、下次启动又被登记回来。
+    if let Ok(entries) = fs::read_dir(&target_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Ok(manifest) = read_extension_manifest(&app, &path) else {
+                continue;
+            };
+            if manifest.id.eq_ignore_ascii_case(&extension_id) {
+                fs::remove_dir_all(&path).map_err(|e| format!("remove: {e:#}"))?;
+                removed = true;
+            }
+        }
+    }
+
+    if !removed {
         return Err(format!("not installed: {extension_id}"));
     }
-    crate_uninstall(&safe_id, &target_dir).map_err(|e| format!("remove: {e:#}"))?;
     log::info!("uninstalled {extension_id}");
     Ok(())
 }

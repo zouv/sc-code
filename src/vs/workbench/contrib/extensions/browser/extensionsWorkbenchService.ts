@@ -468,9 +468,19 @@ export class Extension implements IExtension {
 
 		if (this.gallery) {
 			if (this.gallery.assets.readme) {
-				return this.galleryService.getReadme(this.gallery, token);
+				try {
+					const content = await this.galleryService.getReadme(this.gallery, token);
+					if (content) {
+						return content;
+					}
+				} catch (error) {
+					if (isCancellationError(error)) {
+						throw error;
+					}
+				}
+			} else {
+				this.telemetryService.publicLog('extensions:NotFoundReadMe', this.telemetryData);
 			}
-			this.telemetryService.publicLog('extensions:NotFoundReadMe', this.telemetryData);
 		}
 
 		if (this.type === ExtensionType.System) {
@@ -479,6 +489,12 @@ export class Extension implements IExtension {
 ## Features
 ${this.description}
 `);
+		}
+
+		// ScCode: 本地版本被判定 outdated 或画廊资产不可用时，回退到磁盘上的 README
+		if (this.local?.readmeUrl) {
+			const content = await this.fileService.readFile(this.local.readmeUrl);
+			return content.value.toString();
 		}
 
 		if (this.resourceExtension?.readmeUri) {
@@ -509,11 +525,26 @@ ${this.description}
 		}
 
 		if (this.gallery?.assets.changelog) {
-			return this.galleryService.getChangelog(this.gallery, token);
+			try {
+				const content = await this.galleryService.getChangelog(this.gallery, token);
+				if (content) {
+					return content;
+				}
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+			}
 		}
 
 		if (this.type === ExtensionType.System) {
 			return Promise.resolve(`Please check the [VS Code Release Notes](command:${ShowCurrentReleaseNotesActionId}) for changes to the built-in extensions.`);
+		}
+
+		// ScCode: 本地版本被判定 outdated 或画廊资产不可用时，回退到磁盘上的 CHANGELOG
+		if (this.local?.changelogUrl) {
+			const content = await this.fileService.readFile(this.local.changelogUrl);
+			return content.value.toString();
 		}
 
 		return Promise.reject(new Error('not available'));
@@ -1692,11 +1723,35 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 		}
 	}
 
-	private getRuntimeState(extension: IExtension): ExtensionRuntimeState | undefined {
-		if ((globalThis as any).__SC_CODE_TAURI__) {
+	// ScCode Tauri: built-in extensions are loaded from disk by the real host and
+	// must not be flagged (target platforms differ), only user extensions whose
+	// on-disk version differs from the running host (or that are still running
+	// after uninstall) need a restart.
+	private getTauriRuntimeState(extension: IExtension): ExtensionRuntimeState | undefined {
+		if (extension.isBuiltin || extension.type === ExtensionType.System) {
 			return undefined;
 		}
+		const runningExtension = this.extensionService.extensions.find(e => areSameExtensions({ id: e.identifier.value }, extension.identifier));
+		if (!runningExtension) {
+			return undefined;
+		}
+		const reloadActionLabel = nls.localize('restart extensions', "restart extensions");
+		if (extension.state === ExtensionState.Uninstalled) {
+			if (!this.extensionService.canRemoveExtension(runningExtension)) {
+				return { action: ExtensionRuntimeActionType.RestartExtensions, reason: nls.localize('postUninstallTooltip', "Please {0} to complete the uninstallation of this extension.", reloadActionLabel) };
+			}
+			return undefined;
+		}
+		if (extension.local && extension.version !== runningExtension.version) {
+			return { action: ExtensionRuntimeActionType.RestartExtensions, reason: nls.localize('postUpdateTooltip', "Please {0} to enable the updated extension.", reloadActionLabel) };
+		}
+		return undefined;
+	}
 
+	private getRuntimeState(extension: IExtension): ExtensionRuntimeState | undefined {
+		if ((globalThis as any).__SC_CODE_TAURI__) {
+			return this.getTauriRuntimeState(extension);
+		}
 		const isUninstalled = extension.state === ExtensionState.Uninstalled;
 		const runningExtension = this.extensionService.extensions.find(e => areSameExtensions({ id: e.identifier.value }, extension.identifier));
 		const reloadAction = this.extensionManagementServerService.remoteExtensionManagementServer ? ExtensionRuntimeActionType.ReloadWindow : ExtensionRuntimeActionType.RestartExtensions;

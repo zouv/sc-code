@@ -19,8 +19,11 @@ import {
 	Metadata,
 	InstallOptions,
 	IProductVersion,
-	IAllowedExtensionsService
+	IAllowedExtensionsService,
+	getTargetPlatform as getRuntimeTargetPlatform
 } from '../../../../platform/extensionManagement/common/extensionManagement.js';
+import { platform } from '../../../../base/common/platform.js';
+import { arch } from '../../../../base/common/process.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import {
@@ -159,6 +162,11 @@ export class WebExtensionManagementService
 	}
 
 	async getTargetPlatform(): Promise<TargetPlatform> {
+		// ScCode: Tauri runs a native Node host; query the real OS target platform so
+		// platform-specific extensions (e.g. Claude Code win32-x64) are not skipped.
+		if ((globalThis as any).__SC_CODE_TAURI__ === true) {
+			return getRuntimeTargetPlatform(platform, arch);
+		}
 		return TargetPlatform.WEB;
 	}
 
@@ -380,7 +388,8 @@ export class WebExtensionManagementService
 			extension,
 			options,
 			this.webExtensionsScannerService,
-			this.userDataProfilesService
+			this.userDataProfilesService,
+			this.logService
 		);
 	}
 
@@ -426,6 +435,7 @@ export class WebExtensionManagementService
 
 function toLocalExtension(extension: IExtension): ILocalExtension {
 	const metadata = getMetadata(undefined, extension);
+	const source = metadata?.source ?? (extension.identifier.uuid ? 'gallery' : 'resource');
 	return {
 		...extension,
 		identifier: { id: extension.identifier.id, uuid: metadata.id ?? extension.identifier.uuid },
@@ -442,7 +452,9 @@ function toLocalExtension(extension: IExtension): ILocalExtension {
 		pinned: !!metadata?.pinned,
 		private: !!metadata.private,
 		isWorkspaceScoped: false,
-		source: metadata?.source ?? (extension.identifier.uuid ? 'gallery' : 'resource'),
+		// ScCode: legacy profile records for disk-installed extensions were stored
+		// as `resource`, which hid them from gallery update checks; treat them as vsix.
+		source: (globalThis as any).__SC_CODE_TAURI__ === true && source === 'resource' ? 'vsix' : source,
 		size: metadata.size ?? 0
 	};
 }
@@ -472,7 +484,8 @@ class InstallExtensionTask extends AbstractExtensionTask<ILocalExtension> implem
 		private readonly extension: URI | IGalleryExtension,
 		readonly options: InstallExtensionTaskOptions,
 		private readonly webExtensionsScannerService: IWebExtensionsScannerService,
-		private readonly userDataProfilesService: IUserDataProfilesService
+		private readonly userDataProfilesService: IUserDataProfilesService,
+		private readonly logService: ILogService
 	) {
 		super();
 		this._profileLocation = options.profileLocation;
@@ -490,6 +503,7 @@ class InstallExtensionTask extends AbstractExtensionTask<ILocalExtension> implem
 		}
 
 		const metadata = getMetadata(this.options, existingExtension);
+		const isScCodeTauri = (globalThis as any).__SC_CODE_TAURI__ === true;
 		if (!URI.isUri(this.extension)) {
 			metadata.id = this.extension.identifier.uuid;
 			metadata.publisherDisplayName = this.extension.publisherDisplayName;
@@ -506,15 +520,33 @@ class InstallExtensionTask extends AbstractExtensionTask<ILocalExtension> implem
 				? this.options.preRelease
 				: this.options.installPreReleaseVersion || this.extension.properties.isPreReleaseVersion || metadata.preRelease;
 			metadata.source = URI.isUri(this.extension) ? 'resource' : 'gallery';
+		} else if (isScCodeTauri && (!metadata.source || metadata.source === 'resource')) {
+			// ScCode: local disk installs (VSIX / gallery download) are user-installed
+			// extensions, not workspace resources, and must stay update-eligible.
+			metadata.source = 'vsix';
 		}
 		metadata.pinned = this.options.installGivenVersion ? true : (this.options.pinned ?? metadata.pinned);
 
 		this._profileLocation = metadata.isApplicationScoped
 			? this.userDataProfilesService.defaultProfile.extensionsResource
 			: this.options.profileLocation;
-		const scannedExtension = URI.isUri(this.extension)
-			? await this.webExtensionsScannerService.addExtension(this.extension, metadata, this.profileLocation)
-			: await this.webExtensionsScannerService.addExtensionFromGallery(this.extension, metadata, this.profileLocation);
+		let scannedExtension: IScannedExtension;
+		if (URI.isUri(this.extension)) {
+			scannedExtension = await this.webExtensionsScannerService.addExtension(this.extension, metadata, this.profileLocation);
+		} else if (isScCodeTauri) {
+			// ScCode: the real Node extension host can only load file:// extensions.
+			// Download the VSIX into the local extensions directory instead of only
+			// storing an Open VSX resource URL in the profile record.
+			const { invoke } = await import('@tauri-apps/api/core');
+			this.logService.info(`[ScCode] Downloading extension ${this.extension.identifier.id}@${this.extension.version} from gallery`);
+			const installed = await invoke<{ id: string; name: string; version: string; path: string }>(
+				'install_extension_from_url',
+				{ url: this.extension.assets.download.uri }
+			);
+			scannedExtension = await this.webExtensionsScannerService.addExtension(URI.file(installed.path), metadata, this.profileLocation);
+		} else {
+			scannedExtension = await this.webExtensionsScannerService.addExtensionFromGallery(this.extension, metadata, this.profileLocation);
+		}
 		return toLocalExtension(scannedExtension);
 	}
 }

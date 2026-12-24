@@ -23,6 +23,7 @@
 2026-11-07：修复 `dev.bat` 点击无反应并调整为“先编译、再启动开发模式”（未改 Go 源码时复用已校验的 `sc-code-agent.exe`，先打包真实宿主并完成 `cargo build` 再启动 `tauri dev`），产品版本升至 0.5.1 并完成 Windows x64 Debug/Release 打包与 GitHub Release 发布。
 2026-11-12：修复默认真实扩展宿主下 VAC 崩溃：native `logs/localProcess` 与扩展存储根目录未预创建，首次 `createOutputChannel` 的非递归 mkdir 以 ENOENT 终止整个宿主；VAC 1.15.0 在隔离 profile 的侧边栏/Chat 验证通过。同轮修复 Claude Code 2.1.296 激活失败（模块加载即调用 `NotebookCellOutputItem.error`，API 未导出 notebook 数据类型），Chat 面板可打开。2026-11-13 修复发布版 HTTPS workbench 下真实宿主误用 `wss` 连接明文 `ws` 回环端口的 `ERR_SSL_PROTOCOL_ERROR`，profile 中 Open VSX 远程 location 导致扩展无法加载，以及 WebView2 `window.open` 被拦截导致「Open in New Window」弹出浏览器提示；VAC/Claude 在 HTTPS origin、真实 profile 与辅助窗口下验证通过，真实安装包与其余第三方扩展矩阵仍待验收。
 2026-11-13：发布 v0.6.0（真实扩展宿主兼容、WebView2 辅助窗口与搜索面板状态），完成 Windows x64 Debug/Release 打包、Release 包冒烟与 GitHub prerelease。
+2026-12-24：v0.6.1 扩展管理与标题栏修复，打包通过。
 
 ## 开发大纲
 | 编号 | 优先级 | 任务 | 状态 |
@@ -67,6 +68,7 @@
 | S22 | P2 | ~~收敛：无消费者的 scCode 桥接服务加载、CUSTOM 标记~~ | ✅ 2026-10-27；CUSTOM 标记与不必要桥接已清理 |
 
 ## 已交付里程碑
+- ✅ 2026-12-24：~~v0.6.1 扩展管理与标题栏修复~~ — 本地打包发布；`npm test` 134/134、隔离 WebView2 验证通过。
 - ✅ 2026-11-13：~~v0.6.0 真实扩展宿主兼容、辅助窗口与搜索状态~~ — [GitHub Release](https://github.com/zouv/sc-code/releases/tag/v0.6.0)，未签名 Windows x64 prerelease；修复 HTTPS workbench 下真实宿主 `wss/ws` 错配、Open VSX 远程 location、native 日志/存储目录与 notebook 类型缺失，新增 WebView2 辅助窗口与搜索中/完成状态；VAC 1.15.0 与 Claude Code 2.1.296 实机验证，`npm test` 109/109，Release 包冒烟通过。
 - ✅ 2026-11-07：~~v0.5.1 开发模式编译启动修复与发布~~ — [GitHub Release](https://github.com/zouv/sc-code/releases/tag/v0.5.1)，未签名 Windows x64 prerelease（非 draft）；修复 `dev.bat` 点击无反应并调整为“先编译、再启动开发模式”（`prepare-desktop-runtime.cjs` 复用已校验 `sc-code-agent.exe`、`dev-desktop.cjs` 先执行 `ext-host` 打包与 `cargo build --no-default-features` 再启动 `tauri dev`）。
 - ✅ 2026-11-07：~~S24 近期与中期 VS Code 核心模块全量接入及真实扩展宿主默认开启~~ — 补齐 18 个核心工作台模块与 13 处原 stub 的真实实现，恢复 `mainThreadTimeline`、`mainThreadComments`、`mainThreadUriOpeners` 与 `MultiDiffEditor` RPC 契约；修复 Tauri 桌面端内置扩展 `file://` 路径扫描与存储路径，默认启用真实 Node 扩展宿主并内置 `vscode.git` v1 API 兼容层；`ext-host:build`、`typecheck`、`lint`、`npm test`（99/99）、`test:ext-host`（2/2）、`rust:check`、`build` 与 `smoke:dist` 全部通过。
@@ -74,7 +76,7 @@
 - ✅ 2026-11-02：~~v0.4.1 打包与发布~~ — [GitHub Release](https://github.com/zouv/sc-code/releases/tag/v0.4.1)，未签名 Windows x64 prerelease（非 draft）；tag `v0.4.1` 指向 `001413d`，发布代码 [CI 41372567720](https://github.com/zouv/sc-code/actions/runs/41372567720) 六个任务全部通过（frontend/native/agent 与 Windows/Linux/macOS runtime）。
 - ✅ 2026-11-02：~~S23 项目审查及安全后续修复~~ — 前端/Go/Rust、生产 CSP 工作台、隔离 WebView2 双窗/信任/宿主/PTY/frame/CLI 与本地真实 SSH 专项通过，npm 审计 0；已随 v0.4.1 预发布交付，不代替第三方扩展、付费模型、私有服务与真 keyring 验收。
 - ✅ 2026-10-22：~~D 版图标接入与 0.2.0 发布~~ — `docs/icons/` 资源已替换应用图标；`v0.2.0` setup + unpack zip 已上传 GitHub prerelease，Release unpack 隔离 profile 冒烟通过。
-以上 ✅ 为实现里程碑；最新 v0.4.2 的 Windows x64 安装包与 unpack ZIP 已上传 GitHub prerelease。自动化测试通过不代表所有 GUI、用户数据或第三方扩展都兼容。
+最新 v0.6.1 已发布；自动化不代表全部 GUI/第三方扩展兼容。
 
 
 ## 验收矩阵 / 兼容风险 / 验证边界

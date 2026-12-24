@@ -102,6 +102,22 @@ pub fn build_workbench_window<M: Manager<tauri::Wry>>(
 /// would discard the user's current workspace, so recent entries always get
 /// their own window.
 pub fn open_target_window(app: &AppHandle, target: &OpenTarget) -> Result<(), String> {
+    open_workbench_window_inner(app, target.app_url()).map(|_| ())
+}
+
+/// Opens a new workbench window with a relative app URL (`index.html?...`).
+/// Used by the workbench for New Window / Open Folder in New Window and empty
+/// windows; the generated `workspace-*` label matches the window capabilities.
+#[allow(clippy::needless_pass_by_value)]
+#[tauri::command]
+pub async fn open_workbench_window(app: AppHandle, url: String) -> Result<String, String> {
+    if url != "index.html" && !url.starts_with("index.html?") {
+        return Err("open_workbench_window: invalid app URL".to_string());
+    }
+    open_workbench_window_inner(&app, url)
+}
+
+fn open_workbench_window_inner(app: &AppHandle, url: String) -> Result<String, String> {
     let mut config = app
         .config()
         .app
@@ -111,15 +127,18 @@ pub fn open_target_window(app: &AppHandle, target: &OpenTarget) -> Result<(), St
         .ok_or_else(|| "main window config is missing".to_string())?;
 
     let id = WORKSPACE_WINDOW_COUNTER.fetch_add(1, Ordering::Relaxed);
-    config.label = format!("workspace-{id}");
-    config.url = WebviewUrl::App(target.app_url().into());
-    config.visible = true;
+    let label = format!("workspace-{id}");
+    config.label = label.clone();
+    config.url = WebviewUrl::App(url.into());
+    // Created hidden, restored from its saved state (or default size), then shown.
+    config.visible = false;
     config.focus = true;
     config.create = true;
 
     build_workbench_window(app, &config)?;
+    restore_secondary_window(app, &label);
 
-    Ok(())
+    Ok(label)
 }
 
 #[derive(Debug, Serialize)]
@@ -237,40 +256,65 @@ pub struct WindowState {
 
 const WINDOW_STATE_KEY: &str = "sc-code.windowState";
 
+fn window_state_key(label: &str) -> String {
+    if label == "main" {
+        WINDOW_STATE_KEY.to_string()
+    } else {
+        format!("{WINDOW_STATE_KEY}.{label}")
+    }
+}
+
 #[allow(clippy::cast_possible_wrap)]
+fn apply_saved_window_state(app: &AppHandle, window: &tauri::WebviewWindow, json: Option<String>) {
+    let Some(json) = json else {
+        return;
+    };
+    let Ok(state) = serde_json::from_str::<WindowState>(&json) else {
+        return;
+    };
+    // Only restores position if it lands on an available monitor.
+    let on_screen = app.available_monitors().ok().is_some_and(|monitors| {
+        monitors.iter().any(|m| {
+            let pos = m.position();
+            let size = m.size();
+            let right = pos.x + size.width as i32;
+            let bottom = pos.y + size.height as i32;
+            // Require at least 100x50px of the window to be visible
+            state.x + 100 < right
+                && state.x + state.width as i32 > pos.x + 100
+                && state.y + 50 < bottom
+                && state.y > pos.y - 50
+        })
+    });
+
+    if on_screen {
+        let _ = window.set_size(tauri::PhysicalSize::new(state.width, state.height));
+        let _ = window.set_position(tauri::PhysicalPosition::new(state.x, state.y));
+        if state.maximized {
+            let _ = window.maximize();
+        }
+    }
+}
+
 pub fn restore_and_show(app: &tauri::App, db: &StorageDb) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-
-    if let Ok(Some(json)) = db.get(WINDOW_STATE_KEY) {
-        if let Ok(state) = serde_json::from_str::<WindowState>(&json) {
-            // Only restores position if it lands on an available monitor.
-            let on_screen = app.available_monitors().ok().is_some_and(|monitors| {
-                monitors.iter().any(|m| {
-                    let pos = m.position();
-                    let size = m.size();
-                    let right = pos.x + size.width as i32;
-                    let bottom = pos.y + size.height as i32;
-                    // Require at least 100x50px of the window to be visible
-                    state.x + 100 < right
-                        && state.x + state.width as i32 > pos.x + 100
-                        && state.y + 50 < bottom
-                        && state.y > pos.y - 50
-                })
-            });
-
-            if on_screen {
-                let _ = window.set_size(tauri::PhysicalSize::new(state.width, state.height));
-                let _ = window.set_position(tauri::PhysicalPosition::new(state.x, state.y));
-                if state.maximized {
-                    let _ = window.maximize();
-                }
-            }
-        }
-    }
-
+    let json = db.get(&window_state_key("main")).ok().flatten();
+    apply_saved_window_state(app.handle(), &window, json);
     let _ = window.show();
+}
+
+fn restore_secondary_window(app: &AppHandle, label: &str) {
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    let json = app
+        .try_state::<Arc<StorageDb>>()
+        .and_then(|db| db.get(&window_state_key(label)).ok().flatten());
+    apply_saved_window_state(app, &window, json);
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -297,6 +341,6 @@ pub fn save_window_state(
     };
 
     let json = serde_json::to_string(&state).map_err(|e| e.to_string())?;
-    db.set(WINDOW_STATE_KEY, &json)?;
+    db.set(&window_state_key(&label), &json)?;
     Ok(())
 }

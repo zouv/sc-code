@@ -19,6 +19,7 @@ import { isWeb, Language } from '../../../../base/common/platform.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { FileOperationError, FileOperationResult, IFileService } from '../../../../platform/files/common/files.js';
 import { Queue } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -1070,14 +1071,25 @@ export class WebExtensionsScannerService extends Disposable implements IWebExten
 			manifest.enabledApiProposals = parseEnabledApiProposalNames([...manifest.enabledApiProposals]);
 		}
 
+		// ScCode: 磁盘安装（VSIX / 磁盘登记 / 真实宿主修复 location）的扩展记录
+		// 没有 gallery 提供的 readmeUri/changelogUri；直接从扩展目录定位本地
+		// README/CHANGELOG，避免详情页/更新日志空白或依赖在线画廊。
+		let readmeUrl = webExtension.readmeUri;
+		let changelogUrl = webExtension.changelogUri;
+		if (webExtension.location.scheme === Schemas.file) {
+			const localDocs = await this.findLocalExtensionDocs(webExtension.location);
+			readmeUrl = localDocs.readmeUrl ?? readmeUrl;
+			changelogUrl = localDocs.changelogUrl ?? changelogUrl;
+		}
+
 		return {
 			identifier: { id: webExtension.identifier.id, uuid: webExtension.identifier.uuid || uuid },
 			location: webExtension.location,
 			manifest,
 			type,
 			isBuiltin,
-			readmeUrl: webExtension.readmeUri,
-			changelogUrl: webExtension.changelogUri,
+			readmeUrl,
+			changelogUrl,
 			metadata: webExtension.metadata,
 			targetPlatform: (globalThis as any).__SC_CODE_TAURI__ === true ? TargetPlatform.UNDEFINED : TargetPlatform.WEB,
 			validations,
@@ -1111,6 +1123,23 @@ export class WebExtensionsScannerService extends Disposable implements IWebExten
 			/* ignore */
 		}
 		return manifest;
+	}
+
+	private async findLocalExtensionDocs(location: URI): Promise<{ readmeUrl?: URI; changelogUrl?: URI }> {
+		if (location.scheme !== Schemas.file) {
+			return {};
+		}
+		try {
+			const stat = await this.fileService.resolve(location);
+			const children = stat.children ?? [];
+			return {
+				readmeUrl: children.find(({ name }) => /^readme(\.txt|\.md|\.markdown)?$/i.test(name))?.resource,
+				changelogUrl: children.find(({ name }) => /^changelog(\.txt|\.md|\.markdown)?$/i.test(name))?.resource
+			};
+		} catch (error) {
+			this.logService.trace(`Error while locating README/CHANGELOG in ${location.toString()}`, getErrorMessage(error));
+			return {};
+		}
 	}
 
 	private async getExtensionManifest(location: URI): Promise<IExtensionManifest> {

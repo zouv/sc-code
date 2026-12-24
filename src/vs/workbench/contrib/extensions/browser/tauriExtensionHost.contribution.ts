@@ -222,10 +222,18 @@ class TauriExtensionHostContribution extends Disposable implements IWorkbenchCon
 	}
 
 	private async _init(): Promise<void> {
-		await whenNativeWorkspaceTrustReady;
 		if ((globalThis as any).__SC_CODE_TAURI__ !== true) {
 			return;
 		}
+		// ScCode: 卸载会先从 profile 记录移除扩展，但真实宿主与 legacy 宿主都必须
+		// 原生删除磁盘目录；否则下次启动 _registerDiskExtensions 会按磁盘把扩展
+		// 重新登记回来，表现为“卸载后重启又出现”。
+		this._register(this.extensionManagementService.onDidUninstallExtension((event) => {
+			if (!event.error) {
+				void this._removeUninstalledExtension(event);
+			}
+		}));
+		await whenNativeWorkspaceTrustReady;
 		if (isRealExtensionHostEnabled()) {
 			// The real VSCode extension host owns activation/commands/views in
 			// this mode; running the legacy shim would double-activate them.
@@ -236,11 +244,6 @@ class TauriExtensionHostContribution extends Disposable implements IWorkbenchCon
 				if (result.local && !result.error) {
 					this._hotLoadInstalledExtension(result);
 				}
-			}
-		}));
-		this._register(this.extensionManagementService.onDidUninstallExtension((event) => {
-			if (!event.error) {
-				this._removeUninstalledExtension(event);
 			}
 		}));
 		this._register(this.workspaceTrust.onDidChangeTrust(trusted => {
@@ -338,12 +341,14 @@ class TauriExtensionHostContribution extends Disposable implements IWorkbenchCon
 			const source = result.source;
 			let installed: { id: string; path: string } | undefined;
 
-			if (source && !URI.isUri(source) && (source as IGalleryExtension).assets?.download?.uri) {
+			if (result.local?.location.scheme === 'file') {
+				// ScCode: gallery installs now download to disk before firing the event;
+				// reuse that directory instead of downloading the VSIX a second time.
+				installed = { id: extId, path: result.local.location.fsPath };
+			} else if (source && !URI.isUri(source) && (source as IGalleryExtension).assets?.download?.uri) {
 				const downloadUrl = (source as IGalleryExtension).assets.download.uri;
 				this.logService.info(`[ExtHost] Downloading extension ${extId} from gallery`);
 				installed = await invoke<{ id: string; path: string }>('install_extension_from_url', { url: downloadUrl });
-			} else if (result.local?.location.scheme === 'file') {
-				installed = { id: extId, path: result.local.location.fsPath };
 			}
 
 			if (!installed?.path) {

@@ -494,7 +494,7 @@ export class ScCodeSettingsPanel extends Disposable {
 				break;
 			case 'docs':
 				// The old docs subdomain is dead and no replacement is hosted yet; the README is the real docs entry point.
-				window.open('https://github.com/Sidenai/sc-code#readme', '_blank');
+				window.open('https://github.com/zouv/sc-code#readme', '_blank');
 				break;
 		}
 	}
